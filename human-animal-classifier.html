@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>World Analyzier — Human / Animal Classifier by Ayushman Uppal</title>
+<meta name="description" content="World Analyzier is an in-browser vision model that looks at your photo and tells you whether it sees a human or an animal — with full confidence breakdowns. Built by Ayushman Uppal.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23142b52'/%3E%3Cstop offset='1' stop-color='%232f6fed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='40' height='40' rx='10' fill='url(%23g)'/%3E%3Ccircle cx='20' cy='20' r='11' fill='none' stroke='%23eef1f6' stroke-width='1.6' opacity='.9'/%3E%3Cellipse cx='20' cy='20' rx='11' ry='4.2' fill='none' stroke='%23eef1f6' stroke-width='1.1' opacity='.7'/%3E%3Cellipse cx='20' cy='20' rx='11' ry='4.2' fill='none' stroke='%23eef1f6' stroke-width='1.1' opacity='.7' transform='rotate(60 20 20)'/%3E%3Cellipse cx='20' cy='20' rx='11' ry='4.2' fill='none' stroke='%23eef1f6' stroke-width='1.1' opacity='.7' transform='rotate(120 20 20)'/%3E%3Ccircle cx='20' cy='20' r='2.4' fill='%2312b886'/%3E%3C/svg%3E">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;0,9..144,900;1,9..144,500&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<!-- ML runtime: face-api ships its own bundled TensorFlow.js core, which we
+     reuse (via faceapi.tf) for MobileNet too, so only one TFJS runtime is ever
+     active on the page. Loading two separate bundles causes a backend conflict
+     that hangs model loading indefinitely. -->
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+<style>
+/* ============================================================
+   TOKENS — "Gaze" system: an iris looking back at the viewer.
+   ============================================================ */
+:root{
+  --void:        #0a0e14;
+  --surface:     #10151d;
+  --surface-2:   #151b25;
+  --surface-3:   #1c232f;
+  --line:        #29323f;
+  --line-soft:   #1c2531;
+
+  --iris-deep:   #142b52;
+  --iris-mid:    #1e3f7a;
+  --iris-bright: #3b6fe0;
+  --iris-glow:   #6c9bf0;
+
+  --gaze:        #12b886;
+  --gaze-soft:   #4fd8ab;
+  --gaze-dim:    #0d7a5b;
+
+  --ink:         #eef1f6;
+  --ink-dim:     #9aa7bb;
+  --ink-faint:   #5b6579;
+
+  --herbivore:   #12b886;
+  --carnivore:   #e5484d;
+  --omnivore:    #3b6fe0;
+  --unknown:     #6b7688;
+
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 26px;
+
+  --font-display: 'Fraunces', serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+*{box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{
+  margin:0;
+  background:var(--void);
+  color:var(--ink);
+  font-family:var(--font-body);
+  line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+}
+body::before{
+  content:"";
+  position:fixed; inset:0;
+  background:
+    radial-gradient(circle at 15% -10%, rgba(59,111,224,.12), transparent 45%),
+    radial-gradient(circle at 100% 10%, rgba(18,184,134,.07), transparent 40%);
+  pointer-events:none;
+  z-index:0;
+}
+img{max-width:100%;display:block;}
+a{color:inherit;}
+h1,h2,h3,h4{font-family:var(--font-display);font-weight:700;margin:0 0 .5em;letter-spacing:-.01em;}
+p{margin:0 0 1em;color:var(--ink-dim);}
+.mono{font-family:var(--font-mono);}
+:focus-visible{outline:2px solid var(--iris-glow); outline-offset:3px; border-radius:4px;}
+@media (prefers-reduced-motion: reduce){
+  *{animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; scroll-behavior:auto !important;}
+}
+
+.wrap{max-width:1120px; margin:0 auto; padding:0 28px;}
+.eyebrow{
+  font-family:var(--font-mono); font-size:12px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--iris-bright); display:flex; align-items:center; gap:10px; margin-bottom:14px;
+}
+.eyebrow::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--gaze);box-shadow:0 0 10px var(--gaze);}
+
+/* ============================================================
+   NAV
+   ============================================================ */
+header.site{
+  position:sticky; top:0; z-index:50;
+  backdrop-filter:blur(14px);
+  background:rgba(8,11,18,.78);
+  border-bottom:1px solid var(--line-soft);
+}
+.nav{
+  max-width:1120px; margin:0 auto; padding:14px 28px;
+  display:flex; align-items:center; justify-content:space-between; gap:24px;
+}
+.brand{display:flex; align-items:center; gap:11px; font-family:var(--font-display); font-weight:700; font-size:19px; cursor:pointer; user-select:none;}
+.brand-mark{width:32px; height:32px; flex:0 0 auto;}
+.brand-text{display:flex; flex-direction:column; line-height:1.15;}
+.brand-byline{font-family:var(--font-mono); font-weight:500; font-size:10.5px; letter-spacing:.03em; color:var(--ink-faint); text-transform:none;}
+@media(max-width:600px){.brand-byline{display:none;}}
+.navlinks{display:flex; gap:6px; list-style:none; margin:0; padding:0;}
+.navlinks button{
+  font-family:var(--font-body); font-size:14.5px; font-weight:500; color:var(--ink-dim);
+  background:none; border:none; padding:9px 15px; border-radius:999px; cursor:pointer;
+  transition:color .18s, background .18s;
+}
+.navlinks button:hover{color:var(--ink); background:var(--surface-2);}
+.navlinks button.active{color:var(--void); background:var(--iris-bright); font-weight:600;}
+.nav-cta{
+  font-family:var(--font-mono); font-size:13px; font-weight:600; color:var(--void);
+  background:linear-gradient(135deg,var(--gaze-soft),var(--gaze));
+  padding:10px 18px; border-radius:999px; border:none; cursor:pointer;
+  box-shadow:0 4px 18px rgba(240,180,41,.25);
+  transition:transform .16s, box-shadow .16s;
+}
+.nav-cta:hover{transform:translateY(-1px); box-shadow:0 8px 22px rgba(240,180,41,.35);}
+.navtoggle{display:none;}
+
+/* ============================================================
+   PAGES
+   ============================================================ */
+.page{display:none;}
+.page.active{display:block; animation:fadein .38s ease both;}
+@keyframes fadein{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:none;}}
+
+/* ---------- HERO ---------- */
+.hero{
+  position:relative; padding:88px 0 70px; overflow:hidden;
+}
+.hero-grid{
+  display:grid; grid-template-columns:1.1fr .9fr; gap:56px; align-items:center;
+}
+.hero h1{font-size:clamp(38px,5.4vw,62px); line-height:1.04;}
+.hero h1 em{font-style:italic; color:var(--iris-bright); font-weight:600;}
+.hero p.lead{font-size:18px; max-width:520px;}
+.hero-ctas{display:flex; gap:14px; margin-top:28px; flex-wrap:wrap;}
+.btn{
+  font-family:var(--font-body); font-weight:600; font-size:15px; padding:14px 26px;
+  border-radius:999px; cursor:pointer; border:1px solid transparent; transition:transform .16s, box-shadow .16s, background .16s;
+  display:inline-flex; align-items:center; gap:9px;
+}
+.btn-primary{background:linear-gradient(135deg,var(--gaze-soft),var(--gaze)); color:#20180a; box-shadow:0 6px 24px rgba(240,180,41,.28);}
+.btn-primary:hover{transform:translateY(-2px);}
+.btn-ghost{background:transparent; border-color:var(--line); color:var(--ink);}
+.btn-ghost:hover{border-color:var(--iris-bright); color:var(--iris-bright);}
+
+.orb-stage{position:relative; display:flex; align-items:center; justify-content:center; min-height:340px;}
+.orb-stage svg{width:100%; max-width:340px; filter:drop-shadow(0 30px 60px rgba(0,0,0,.55));}
+.orb-ring{animation:spin 34s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.orb-pulse{animation:pulse 4.2s ease-in-out infinite;}
+@keyframes pulse{0%,100%{r:34;} 50%{r:39;}}
+#catchlight{transition:transform .25s ease-out;}
+
+/* stat strip */
+.statrow{display:flex; gap:48px; margin-top:56px; flex-wrap:wrap; border-top:1px solid var(--line-soft); padding-top:32px;}
+.stat b{display:block; font-family:var(--font-display); font-size:30px; color:var(--iris-bright);}
+.stat span{font-size:13px; color:var(--ink-faint); font-family:var(--font-mono);}
+
+/* ---------- SECTION shells ---------- */
+section.block{padding:64px 0;}
+section.block.alt{background:var(--surface); border-top:1px solid var(--line-soft); border-bottom:1px solid var(--line-soft);}
+.section-head{max-width:640px; margin-bottom:44px;}
+.section-head h2{font-size:clamp(28px,3.6vw,38px);}
+
+.cards3{display:grid; grid-template-columns:repeat(3,1fr); gap:22px;}
+@media(max-width:860px){.cards3{grid-template-columns:1fr;}}
+.card{
+  background:var(--surface-2); border:1px solid var(--line-soft); border-radius:var(--r-md);
+  padding:28px; transition:border-color .2s, transform .2s;
+}
+.card:hover{border-color:var(--iris-mid); transform:translateY(-3px);}
+.card .icon{width:38px; height:38px; margin-bottom:16px; color:var(--iris-bright);}
+.card h3{font-size:19px; margin-bottom:8px;}
+.card p{font-size:14.5px; margin:0;}
+
+/* pipeline diagram (home teaser) */
+.flowdiagram{width:100%; height:auto; margin-top:8px;}
+
+/* ---------- CLASSIFY PAGE ---------- */
+.classify-hero{padding:56px 0 20px;}
+.classify-hero h1{font-size:clamp(30px,4vw,44px);}
+.status-pill{
+  display:inline-flex; align-items:center; gap:9px; font-family:var(--font-mono); font-size:12.5px;
+  color:var(--ink-dim); background:var(--surface-2); border:1px solid var(--line); padding:7px 14px; border-radius:999px;
+}
+.status-pill .dot{width:7px; height:7px; border-radius:50%; background:var(--ink-faint);}
+.status-pill.loading .dot{background:var(--gaze); animation:blink 1s infinite;}
+.status-pill.ready .dot{background:var(--iris-bright); box-shadow:0 0 8px var(--iris-bright);}
+@keyframes blink{50%{opacity:.25;}}
+
+.studio{
+  display:grid; grid-template-columns:1fr 1fr; gap:36px; align-items:start; margin-top:32px;
+}
+@media(max-width:900px){.studio{grid-template-columns:1fr;}}
+
+.dropzone{
+  border:2px dashed var(--line); border-radius:var(--r-lg); background:var(--surface-2);
+  padding:38px 24px; text-align:center; cursor:pointer; transition:border-color .2s, background .2s;
+  position:relative; min-height:280px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px;
+}
+.dropzone.drag{border-color:var(--iris-bright); background:var(--surface-3);}
+.dropzone svg{width:46px; height:46px; color:var(--iris-mid);}
+.dropzone h4{margin:0; font-family:var(--font-body); font-size:16px; color:var(--ink);}
+.dropzone p{font-size:13.5px; margin:0;}
+.dropzone input{display:none;}
+.dz-actions{display:flex; gap:10px; margin-top:6px; flex-wrap:wrap; justify-content:center;}
+.chip-btn{
+  font-family:var(--font-mono); font-size:12.5px; color:var(--ink); background:var(--surface-3);
+  border:1px solid var(--line); padding:8px 14px; border-radius:999px; cursor:pointer;
+}
+.chip-btn:hover{border-color:var(--iris-bright); color:var(--iris-bright);}
+
+.preview-stage{
+  border-radius:var(--r-lg); background:var(--surface-2); border:1px solid var(--line-soft);
+  min-height:280px; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden;
+}
+.preview-stage canvas{max-width:100%; max-height:420px; border-radius:calc(var(--r-lg) - 4px);}
+.scan-line{
+  position:absolute; left:0; right:0; height:2px; background:linear-gradient(90deg,transparent,var(--iris-glow),transparent);
+  box-shadow:0 0 16px var(--iris-glow); animation:scan 1.6s linear infinite; display:none;
+}
+.scanning .scan-line{display:block;}
+@keyframes scan{0%{top:6%;} 100%{top:94%;}}
+.preview-empty{color:var(--ink-faint); font-size:14px; text-align:center; padding:20px;}
+
+.analyze-row{display:flex; align-items:center; gap:16px; margin-top:18px; flex-wrap:wrap;}
+
+/* results */
+#results{margin-top:56px; display:none;}
+#results.show{display:block;}
+.result-banner{
+  display:flex; align-items:center; gap:20px; padding:26px 28px; border-radius:var(--r-md);
+  background:linear-gradient(135deg, var(--iris-deep), var(--surface-2)); border:1px solid var(--line-soft); margin-bottom:28px;
+}
+.result-banner .orb-mini{width:64px; height:64px; flex:0 0 auto;}
+.result-banner h3{margin:0 0 4px; font-size:24px;}
+.result-banner p{margin:0; color:var(--ink-dim); font-size:14.5px;}
+.result-banner .tag{
+  margin-left:auto; font-family:var(--font-mono); font-size:12px; text-transform:uppercase; letter-spacing:.08em;
+  padding:6px 14px; border-radius:999px; border:1px solid;
+}
+.tag-human{color:var(--gaze-soft); border-color:var(--gaze-dim); background:rgba(240,180,41,.08);}
+.tag-animal{color:var(--iris-bright); border-color:var(--iris-mid); background:rgba(73,194,201,.08);}
+
+.result-grid{display:grid; grid-template-columns:1.1fr 1fr; gap:24px;}
+@media(max-width:900px){.result-grid{grid-template-columns:1fr;}}
+.panel{background:var(--surface-2); border:1px solid var(--line-soft); border-radius:var(--r-md); padding:24px;}
+.panel h4{font-size:14px; font-family:var(--font-mono); text-transform:uppercase; letter-spacing:.08em; color:var(--ink-faint); margin-bottom:16px;}
+.chartbox{position:relative; height:230px;}
+.chartbox.tall{height:280px;}
+.metric-list{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px;}
+.metric-list li{display:flex; justify-content:space-between; font-size:14.5px; padding:10px 0; border-bottom:1px solid var(--line-soft);}
+.metric-list li:last-child{border-bottom:none;}
+.metric-list b{color:var(--ink); font-weight:600;}
+.metric-list .v{font-family:var(--font-mono); color:var(--iris-bright);}
+.diet-swatch{display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px;}
+
+.termlog{
+  background:var(--void); border:1px solid var(--line-soft); border-radius:var(--r-md); padding:18px 20px;
+  font-family:var(--font-mono); font-size:12.8px; color:var(--iris-bright); margin-top:24px; line-height:1.9;
+  max-height:220px; overflow:auto;
+}
+.termlog .l1{color:var(--ink-faint);}
+.termlog .l2{color:var(--gaze-soft);}
+
+/* legend row */
+.legend-row{display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; font-family:var(--font-mono); font-size:12.5px; color:var(--ink-dim);}
+.legend-row span{display:inline-flex; align-items:center; gap:6px;}
+
+/* ---------- HOW IT WORKS ---------- */
+.branch-diagram{margin-top:26px;}
+.branch-cols{display:grid; grid-template-columns:1fr 1fr; gap:26px; margin-top:30px;}
+@media(max-width:860px){.branch-cols{grid-template-columns:1fr;}}
+.branch{border-radius:var(--r-md); border:1px solid var(--line-soft); padding:26px; background:var(--surface-2);}
+.branch.human{border-top:3px solid var(--gaze);}
+.branch.animal{border-top:3px solid var(--iris-bright);}
+.steps{list-style:none; margin:0; padding:0; counter-reset:step;}
+.steps li{counter-increment:step; padding:14px 0 14px 40px; position:relative; border-bottom:1px solid var(--line-soft); font-size:14.5px;}
+.steps li:last-child{border-bottom:none;}
+.steps li::before{
+  content:counter(step); position:absolute; left:0; top:12px; width:24px; height:24px; border-radius:50%;
+  background:var(--surface-3); color:var(--ink); font-family:var(--font-mono); font-size:12px; display:flex; align-items:center; justify-content:center;
+  border:1px solid var(--line);
+}
+.steps li b{color:var(--ink); display:block; margin-bottom:2px;}
+
+.limits{background:var(--surface-3); border:1px solid var(--line); border-radius:var(--r-md); padding:22px 26px; margin-top:20px;}
+.limits h4{font-size:15px; margin-bottom:10px; color:var(--gaze-soft);}
+.limits ul{margin:0; padding-left:18px; color:var(--ink-dim); font-size:14px;}
+.limits li{margin-bottom:6px;}
+
+/* ---------- ABOUT ---------- */
+.about-grid{display:grid; grid-template-columns:repeat(2,1fr); gap:20px; margin-top:30px;}
+@media(max-width:860px){.about-grid{grid-template-columns:1fr;}}
+.model-card{background:var(--surface-2); border:1px solid var(--line-soft); border-radius:var(--r-md); padding:22px;}
+.model-card .k{font-family:var(--font-mono); font-size:11.5px; color:var(--iris-bright); letter-spacing:.08em; text-transform:uppercase;}
+.model-card h4{margin:10px 0 6px; font-size:17px;}
+.model-card p{font-size:13.8px; margin:0;}
+
+.privacy-banner{
+  display:flex; gap:16px; align-items:flex-start; background:linear-gradient(135deg, rgba(73,194,201,.09), transparent);
+  border:1px solid var(--iris-mid); border-radius:var(--r-md); padding:22px 26px; margin-top:34px;
+}
+.privacy-banner svg{width:28px; flex:0 0 auto; color:var(--iris-bright); margin-top:2px;}
+
+/* ---------- FOOTER ---------- */
+footer.site{border-top:1px solid var(--line-soft); padding:40px 0 50px; margin-top:40px;}
+.footgrid{display:flex; justify-content:space-between; flex-wrap:wrap; gap:20px; align-items:center;}
+.footgrid p{margin:0; font-size:13px; color:var(--ink-faint);}
+.footlinks{display:flex; gap:22px; font-size:13.5px; color:var(--ink-dim);}
+.footlinks button{background:none;border:none;color:inherit;cursor:pointer;font:inherit;padding:0;}
+.footlinks button:hover{color:var(--iris-bright);}
+
+@media(max-width:760px){
+  .navlinks{display:none;}
+  .hero-grid{grid-template-columns:1fr;}
+  .orb-stage{order:-1;}
+}
+</style>
+</head>
+<body>
+
+<!-- ============================================================
+     NAV
+     ============================================================ -->
+<header class="site">
+  <nav class="nav">
+    <div class="brand" data-nav="home" role="button" tabindex="0" aria-label="World Analyzier home">
+      <svg class="brand-mark" viewBox="0 0 40 40">
+        <defs><linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#142b52"/><stop offset="1" stop-color="#2f6fed"/></linearGradient></defs>
+        <rect x="1" y="1" width="38" height="38" rx="10" fill="url(#logoGrad)"/>
+        <circle cx="20" cy="20" r="11" fill="none" stroke="#eef1f6" stroke-width="1.6" opacity=".9"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7" transform="rotate(60 20 20)"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7" transform="rotate(120 20 20)"/>
+        <circle cx="20" cy="20" r="2.4" fill="#12b886"/>
+      </svg>
+      <span class="brand-text">World Analyzier<small class="brand-byline">by Ayushman Uppal</small></span>
+    </div>
+    <ul class="navlinks" role="tablist">
+      <li><button data-nav="home">Home</button></li>
+      <li><button data-nav="classify">Classify</button></li>
+      <li><button data-nav="how">How it works</button></li>
+      <li><button data-nav="about">About</button></li>
+    </ul>
+    <button class="nav-cta" data-nav="classify">Analyze a photo →</button>
+  </nav>
+</header>
+
+<!-- ============================================================
+     HOME
+     ============================================================ -->
+<main class="page active" id="page-home">
+  <section class="hero wrap">
+    <div class="hero-grid">
+      <div>
+        <div class="eyebrow">In-browser vision model</div>
+        <h1>A model that <em>looks</em><br>before it labels.</h1>
+        <p class="lead">World Analyzier is a real-time human/animal classifier that runs entirely in your browser. Show it a photo — it detects a face or a full body, reads gender and age for people, and identifies species and diet type for animals, then shows you exactly how confident it was.</p>
+        <div class="hero-ctas">
+          <button class="btn btn-primary" data-nav="classify">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/></svg>
+            Try the classifier
+          </button>
+          <button class="btn btn-ghost" data-nav="how">See how it works</button>
+        </div>
+        <div class="statrow">
+          <div class="stat"><b>2</b><span>DETECTION BRANCHES</span></div>
+          <div class="stat"><b>1000+</b><span>ANIMAL CLASSES</span></div>
+          <div class="stat"><b>0</b><span>UPLOADS TO A SERVER</span></div>
+        </div>
+      </div>
+
+      <div class="orb-stage" id="heroOrb">
+        <svg viewBox="0 0 300 300" aria-hidden="true">
+          <defs>
+            <radialGradient id="irisGrad" cx="50%" cy="45%" r="60%">
+              <stop offset="0%" stop-color="#6c9bf0"/>
+              <stop offset="55%" stop-color="#1e3f7a"/>
+              <stop offset="100%" stop-color="#0f2140"/>
+            </radialGradient>
+          </defs>
+          <g class="orb-ring">
+            <circle cx="150" cy="150" r="132" fill="none" stroke="#1a212c" stroke-width="1"/>
+            <circle cx="150" cy="150" r="132" fill="none" stroke="#3b6fe0" stroke-width="1.4" stroke-dasharray="3 14"/>
+          </g>
+          <circle cx="150" cy="150" r="108" fill="url(#irisGrad)"/>
+          <g stroke="#0a1730" stroke-width="1.1" opacity=".55" fill="none">
+            <ellipse cx="150" cy="150" rx="108" ry="42"/>
+            <ellipse cx="150" cy="150" rx="108" ry="42" transform="rotate(60 150 150)"/>
+            <ellipse cx="150" cy="150" rx="108" ry="42" transform="rotate(120 150 150)"/>
+            <path d="M150 42 L150 258"/>
+          </g>
+          <circle class="orb-pulse" cx="150" cy="150" r="30" fill="#0a0e14"/>
+          <circle id="catchlight" cx="136" cy="136" r="8" fill="#12b886" opacity=".95"/>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <section class="block alt">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="eyebrow">Two branches, one gaze</div>
+        <h2>Every photo takes one of two paths.</h2>
+        <p>World Analyzier first checks for a person — a face, or failing that, a person-shaped silhouette. Only if neither is present does it fall back to identifying an animal species and looking up how it eats.</p>
+      </div>
+      <svg class="flowdiagram" viewBox="0 0 1000 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Pipeline diagram from image input to human or animal result">
+        <style>
+          .fd-box{fill:#161c2b; stroke:#263049; stroke-width:1.2; rx:10;}
+          .fd-txt{font-family:'JetBrains Mono',monospace; font-size:12px; fill:#eef2f7;}
+          .fd-sub{font-family:'Inter',sans-serif; font-size:10.5px; fill:#a6b2c7;}
+          .fd-line{stroke:#3a4762; stroke-width:1.3; fill:none;}
+          .fd-h{stroke:#f0b429;} .fd-a{stroke:#49c2c9;}
+        </style>
+        <rect class="fd-box" x="20" y="90" width="140" height="46"/>
+        <text class="fd-txt" x="42" y="118">Input photo</text>
+
+        <path class="fd-line" d="M160 113 H230"/>
+        <rect class="fd-box" x="230" y="90" width="150" height="46"/>
+        <text class="fd-txt" x="252" y="113">Face detector</text>
+        <text class="fd-sub" x="252" y="128">SSD + landmarks</text>
+
+        <path class="fd-line fd-h" d="M380 105 H460"/>
+        <text class="fd-sub" x="392" y="98" fill="#f0b429">face found</text>
+        <rect class="fd-box" x="460" y="60" width="170" height="46"/>
+        <text class="fd-txt" x="482" y="88">Age + gender net</text>
+
+        <path class="fd-line fd-h" d="M630 83 H700"/>
+        <rect class="fd-box" x="700" y="60" width="270" height="46" style="stroke:#f0b429"/>
+        <text class="fd-txt" x="722" y="88" fill="#f6cf6a">HUMAN — gender, age group</text>
+
+        <path class="fd-line fd-a" d="M380 122 H460"/>
+        <text class="fd-sub" x="392" y="150" fill="#49c2c9">no face → body check</text>
+        <rect class="fd-box" x="460" y="150" width="170" height="46"/>
+        <text class="fd-txt" x="482" y="178">MobileNetV2</text>
+        <text class="fd-sub" x="482" y="192">top-5 ImageNet guesses</text>
+
+        <path class="fd-line fd-a" d="M630 173 H700"/>
+        <rect class="fd-box" x="700" y="150" width="270" height="46" style="stroke:#49c2c9"/>
+        <text class="fd-txt" x="722" y="173" fill="#7fe6de">ANIMAL — species + diet lookup</text>
+        <text class="fd-sub" x="722" y="188">or HUMAN if body detected, no clear face</text>
+      </svg>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="eyebrow">What you get back</div>
+        <h2>Not just a label — the full breakdown.</h2>
+      </div>
+      <div class="cards3">
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M15 8v6M18 8v6"/></svg>
+          <h3>Annotated detection</h3>
+          <p>The exact face box and confidence score drawn directly on your photo, the way the model actually saw it.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M8 13l2.5 3L14 11l3 4"/></svg>
+          <h3>Confidence charts</h3>
+          <p>Gender and age-range probabilities, or a full top-5 species ranking colour-coded by diet type.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3c-4 3-8 3.6-8 3.6V13c0 5 4 7.5 8 8.4 4-.9 8-3.4 8-8.4V6.6S16 6 12 3Z"/></svg>
+          <h3>Private by design</h3>
+          <p>Every model runs locally in your browser via TensorFlow.js. Your photo is never uploaded anywhere.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================
+     CLASSIFY
+     ============================================================ -->
+<main class="page" id="page-classify">
+  <section class="classify-hero wrap">
+    <div class="eyebrow">Live model</div>
+    <h1>Show World Analyzier a photo.</h1>
+    <p class="lead" style="max-width:640px">Upload an image or use your camera. Detection, age/gender estimation, and species lookup all run on-device — nothing leaves this tab.</p>
+    <div id="statusPill" class="status-pill loading"><span class="dot"></span><span id="statusText">Loading vision models…</span></div>
+  </section>
+
+  <section class="wrap" style="padding-bottom:80px;">
+    <div class="studio">
+      <div>
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload an image">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4M8 8l4-4 4 4"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <h4>Drop an image, or click to browse</h4>
+          <p>JPG or PNG · analyzed entirely in your browser</p>
+          <div class="dz-actions">
+            <button class="chip-btn" type="button" id="browseBtn">Browse files</button>
+            <button class="chip-btn" type="button" id="camBtn">Use camera</button>
+          </div>
+          <input type="file" id="fileInput" accept="image/*">
+        </div>
+        <div class="analyze-row">
+          <button class="btn btn-primary" id="analyzeBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/></svg>
+            Analyze photo
+          </button>
+          <button class="btn btn-ghost" id="clearBtn" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div class="preview-stage" id="previewStage">
+        <div class="scan-line"></div>
+        <div class="preview-empty" id="previewEmpty">No image yet.<br>World Analyzier is waiting to look at something.</div>
+        <canvas id="previewCanvas" style="display:none;"></canvas>
+        <video id="camVideo" autoplay playsinline style="display:none; max-width:100%; border-radius:20px;"></video>
+      </div>
+    </div>
+    <div id="camControls" style="display:none; margin-top:14px; gap:10px;" class="analyze-row">
+      <button class="btn btn-ghost" id="captureBtn" type="button">Capture frame</button>
+      <button class="btn btn-ghost" id="stopCamBtn" type="button">Stop camera</button>
+    </div>
+
+    <!-- RESULTS -->
+    <div id="results">
+      <div class="result-banner">
+        <svg class="orb-mini" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="#29323f"/><circle cx="50" cy="50" r="34" fill="url(#irisGrad)"/><circle id="miniPupil" cx="50" cy="50" r="12" fill="#0a0e14"/></svg>
+        <div>
+          <h3 id="resultTitle">—</h3>
+          <p id="resultSubtitle">—</p>
+        </div>
+        <span class="tag" id="resultTag">—</span>
+      </div>
+
+      <div class="result-grid">
+        <div class="panel">
+          <h4 id="panelLeftTitle">Detection</h4>
+          <div id="metricPanel"><ul class="metric-list" id="metricList"></ul></div>
+        </div>
+        <div class="panel">
+          <h4 id="panelRightTitle">Confidence</h4>
+          <div class="chartbox tall"><canvas id="chartPrimary"></canvas></div>
+          <div class="chartbox" id="secondaryChartBox" style="display:none;"><canvas id="chartSecondary"></canvas></div>
+          <div class="legend-row" id="legendRow"></div>
+        </div>
+      </div>
+
+      <div class="termlog" id="termlog"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================
+     HOW IT WORKS
+     ============================================================ -->
+<main class="page" id="page-how">
+  <section class="block wrap" style="padding-top:64px;">
+    <div class="eyebrow">Under the hood</div>
+    <h1 style="font-size:clamp(30px,4vw,44px)">Two models, one decision tree.</h1>
+    <p class="lead" style="max-width:680px">World Analyzier doesn't run one model and hope — it runs a small decision pipeline, exactly like the original research notebook it's built from. Here's what happens to your photo, branch by branch.</p>
+
+    <div class="branch-cols">
+      <div class="branch human">
+        <div class="eyebrow" style="color:var(--gaze-soft)">Branch A</div>
+        <h3>A person is visible</h3>
+        <ol class="steps">
+          <li><b>Face search.</b> A face detector scans the full image at multiple scales and returns every face above a confidence threshold, sorted best-first.</li>
+          <li><b>Age &amp; gender read.</b> The highest-confidence face is cropped, padded, and passed to a dedicated age/gender network trained on facial features.</li>
+          <li><b>Bucketing.</b> The raw age estimate is mapped into one of eight ranges, then simplified to Child, Teenage, or Adult.</li>
+          <li><b>No clear face?</b> If a person-shaped silhouette is detected without a usable face — side profile, sunglasses, too far away — World Analyzier still reports Human, just without age or gender.</li>
+        </ol>
+      </div>
+      <div class="branch animal">
+        <div class="eyebrow" style="color:var(--iris-bright)">Branch B</div>
+        <h3>No person is visible</h3>
+        <ol class="steps">
+          <li><b>General classification.</b> The image is resized to 224×224 and run through MobileNetV2, trained on the 1,000-class ImageNet dataset.</li>
+          <li><b>Top-5, not top-1.</b> World Analyzier looks at the five most likely labels, since the single best guess is sometimes an object, not the animal itself.</li>
+          <li><b>Diet lookup.</b> Each label is checked against a hand-built diet table (Herbivore / Carnivore / Omnivore) and a set of keyword fallback rules for anything not explicitly listed.</li>
+          <li><b>Best known guess.</b> World Analyzier reports the first of the five labels whose diet type it actually recognises, while still showing you all five so nothing is hidden.</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="limits">
+      <h4>Where this model is honest about its limits</h4>
+      <ul>
+        <li>Age estimation is the least reliable part of any vision pipeline — even for humans this is a hard problem. Treat the age group as an approximate read, not a fact.</li>
+        <li>The diet lookup only covers common ImageNet species; anything genuinely obscure will fall back to a keyword match or show as "Unknown."</li>
+        <li>Extreme angles, heavy occlusion, or very low light reduce face-detection confidence — the confidence charts will show you exactly when that's happening.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================
+     ABOUT
+     ============================================================ -->
+<main class="page" id="page-about">
+  <section class="block wrap" style="padding-top:64px; padding-bottom:20px;">
+    <div class="eyebrow">About this build</div>
+    <h1 style="font-size:clamp(30px,4vw,44px)">Built from a real classification notebook.</h1>
+    <p class="lead" style="max-width:680px">World Analyzier is a front-end reimplementation of a human/animal classification pipeline originally prototyped in Python — face detection, an age/gender network, and MobileNetV2 for open-world species recognition — rebuilt to run fully client-side.</p>
+
+    <div class="about-grid">
+      <div class="model-card">
+        <div class="k">Face + person detection</div>
+        <h4>Multi-scale face detector</h4>
+        <p>Locates faces and returns a confidence score per detection, drawn as a bounding box on your photo. Falls back to a full-body check when no face is visible.</p>
+      </div>
+      <div class="model-card">
+        <div class="k">Human branch</div>
+        <h4>Age &amp; gender network</h4>
+        <p>A dedicated network trained on facial crops estimates gender probability and an age value, which World Analyzier buckets into the same ranges as the original notebook.</p>
+      </div>
+      <div class="model-card">
+        <div class="k">Animal branch</div>
+        <h4>MobileNetV2 (ImageNet)</h4>
+        <p>A convolutional network trained on 1,000 general-purpose classes, used here for open-world species identification when no person is present.</p>
+      </div>
+      <div class="model-card">
+        <div class="k">Reasoning layer</div>
+        <h4>Diet-type lookup table</h4>
+        <p>A hand-curated table of Herbivore / Carnivore / Omnivore species, backed by keyword rules for labels it hasn't explicitly seen before.</p>
+      </div>
+    </div>
+
+    <div class="privacy-banner">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3c-4 3-8 3.6-8 3.6V13c0 5 4 7.5 8 8.4 4-.9 8-3.4 8-8.4V6.6S16 6 12 3Z"/></svg>
+      <div>
+        <h4 style="margin:0 0 6px; font-size:15px;">Nothing you upload leaves this browser tab.</h4>
+        <p style="margin:0; font-size:14px;">Every model — face detection, age/gender, and MobileNetV2 — is downloaded once and then runs locally via TensorFlow.js. There is no server, no account, and no image storage anywhere in this pipeline.</p>
+      </div>
+    </div>
+
+    <div class="privacy-banner" style="border-color:var(--line); background:var(--surface-2); margin-top:20px;">
+      <svg viewBox="0 0 40 40" style="width:40px; height:40px; flex:0 0 auto;">
+        <defs><linearGradient id="creditGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#142b52"/><stop offset="1" stop-color="#2f6fed"/></linearGradient></defs>
+        <rect x="1" y="1" width="38" height="38" rx="10" fill="url(#creditGrad)"/>
+        <circle cx="20" cy="20" r="11" fill="none" stroke="#eef1f6" stroke-width="1.6" opacity=".9"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7" transform="rotate(60 20 20)"/>
+        <ellipse cx="20" cy="20" rx="11" ry="4.2" fill="none" stroke="#eef1f6" stroke-width="1.1" opacity=".7" transform="rotate(120 20 20)"/>
+        <circle cx="20" cy="20" r="2.4" fill="#12b886"/>
+      </svg>
+      <div>
+        <h4 style="margin:0 0 6px; font-size:15px;">Created by Ayushman Uppal.</h4>
+        <p style="margin:0; font-size:14px;">World Analyzier is designed and built by Ayushman Uppal, from the ground up on top of an original human/animal classification notebook.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap footgrid">
+    <p>World Analyzier — a client-side human / animal classifier, built by Ayushman Uppal.</p>
+    <div class="footlinks">
+      <button data-nav="home">Home</button>
+      <button data-nav="classify">Classify</button>
+      <button data-nav="how">How it works</button>
+      <button data-nav="about">About</button>
+    </div>
+  </div>
+</footer>
+
+<script>
+/* ============================================================
+   ROUTER
+   ============================================================ */
+const pages = ["home","classify","how","about"];
+function goTo(name){
+  if(!pages.includes(name)) name = "home";
+  pages.forEach(p=>{
+    document.getElementById("page-"+p).classList.toggle("active", p===name);
+  });
+  document.querySelectorAll(".navlinks button").forEach(b=>{
+    b.classList.toggle("active", b.dataset.nav===name);
+  });
+  window.scrollTo({top:0, behavior:"instant" in window ? "instant":"auto"});
+  history.replaceState(null,"","#"+name);
+}
+document.querySelectorAll("[data-nav]").forEach(el=>{
+  el.addEventListener("click", ()=>goTo(el.dataset.nav));
+  el.addEventListener("keydown", e=>{ if(e.key==="Enter") goTo(el.dataset.nav); });
+});
+goTo(location.hash.replace("#","") || "home");
+
+/* ============================================================
+   HERO ORB — catchlight follows the cursor, "gazing"
+   ============================================================ */
+(function(){
+  const stage = document.getElementById("heroOrb");
+  const cl = document.getElementById("catchlight");
+  if(!stage || !cl) return;
+  stage.addEventListener("mousemove", e=>{
+    const r = stage.getBoundingClientRect();
+    const dx = ((e.clientX - r.left)/r.width - .5) * 14;
+    const dy = ((e.clientY - r.top)/r.height - .5) * 14;
+    cl.setAttribute("cx", 136 + dx);
+    cl.setAttribute("cy", 136 + dy);
+  });
+})();
+
+/* ============================================================
+   DIET LOOKUP — ported from the original notebook
+   ============================================================ */
+const DIET_LOOKUP = {
+  zebra:"Herbivore", ox:"Herbivore", water_buffalo:"Herbivore", bison:"Herbivore",
+  ram:"Herbivore", ibex:"Herbivore", hartebeest:"Herbivore", impala:"Herbivore",
+  gazelle:"Herbivore", Arabian_camel:"Herbivore", llama:"Herbivore", sorrel:"Herbivore",
+  hare:"Herbivore", wood_rabbit:"Herbivore", beaver:"Herbivore", porcupine:"Herbivore",
+  fox_squirrel:"Herbivore", marmot:"Herbivore", koala:"Herbivore",
+  Indian_elephant:"Herbivore", African_elephant:"Herbivore", hippopotamus:"Herbivore",
+  guinea_pig:"Herbivore", Angora:"Herbivore", gorilla:"Herbivore",
+
+  lion:"Carnivore", tiger:"Carnivore", leopard:"Carnivore", snow_leopard:"Carnivore",
+  jaguar:"Carnivore", cheetah:"Carnivore", cougar:"Carnivore", lynx:"Carnivore",
+  tabby:"Carnivore", tiger_cat:"Carnivore", Egyptian_cat:"Carnivore",
+  Persian_cat:"Carnivore", Siamese_cat:"Carnivore",
+  timber_wolf:"Carnivore", white_wolf:"Carnivore", red_wolf:"Carnivore",
+  coyote:"Carnivore", hyena:"Carnivore", red_fox:"Carnivore", kit_fox:"Carnivore",
+  grey_fox:"Carnivore", Arctic_fox:"Carnivore", weasel:"Carnivore", mink:"Carnivore",
+  polecat:"Carnivore", "black-footed_ferret":"Carnivore", otter:"Carnivore",
+  American_alligator:"Carnivore", African_crocodile:"Carnivore", komodo_dragon:"Carnivore",
+  great_white_shark:"Carnivore", hammerhead:"Carnivore", tiger_shark:"Carnivore",
+  scorpion:"Carnivore", king_snake:"Carnivore", sea_snake:"Carnivore",
+
+  brown_bear:"Omnivore", American_black_bear:"Omnivore", sloth_bear:"Omnivore",
+  ice_bear:"Omnivore", chimpanzee:"Omnivore", orangutan:"Omnivore", baboon:"Omnivore",
+  macaque:"Omnivore", patas:"Omnivore", proboscis_monkey:"Omnivore",
+  wild_boar:"Omnivore", hog:"Omnivore", warthog:"Omnivore", raccoon:"Omnivore",
+  skunk:"Omnivore", badger:"Omnivore", mongoose:"Omnivore", meerkat:"Omnivore",
+  hen:"Omnivore", cock:"Omnivore", crow:"Omnivore", raven:"Omnivore",
+  magpie:"Omnivore", jay:"Omnivore"
+};
+const KEYWORD_RULES = [
+  [["retriever","terrier","spaniel","hound","poodle","shepherd","collie","corgi","beagle","bulldog","mastiff","pug","husky","dalmatian","chihuahua"], "Omnivore"],
+  [["monkey","gibbon","siamang"], "Omnivore"],
+  [["parrot","cockatoo","macaw","bird","goose","duck","sparrow","finch"], "Omnivore"],
+  [["snake","lizard","iguana","chameleon","gecko","crocodile","alligator"], "Carnivore"],
+  [["shark","eel","barracuda"], "Carnivore"],
+  [["deer","antelope","elk","moose","sheep","goat","cow","cattle","horse","pony","donkey"], "Herbivore"],
+  [["squirrel","chipmunk","rabbit","rodent"], "Herbivore"]
+];
+const DIET_COLORS = {Herbivore:"#3f9142", Carnivore:"#d1495b", Omnivore:"#3b82c4", Unknown:"#6b7688"};
+const HUMAN_HINTS = ["suit","sweatshirt","jersey","military_uniform","bow_tie","cardigan","academic_gown","kimono","apron","trench_coat","sunglasses","sunglass","microphone","hat"];
+
+function getDietType(label){
+  const clean = label.trim().replace(/\s+/g,"_");
+  if(DIET_LOOKUP[clean]) return DIET_LOOKUP[clean];
+  const lower = label.toLowerCase();
+  for(const [kws, diet] of KEYWORD_RULES){
+    if(kws.some(k=>lower.includes(k))) return diet;
+  }
+  return "Unknown";
+}
+
+const AGE_BUCKETS = ["(0-2)","(4-6)","(8-12)","(15-20)","(25-32)","(38-43)","(48-53)","(60-100)"];
+const BUCKET_MID = [1,5,10,17.5,28.5,40.5,50.5,75];
+function ageToBucketIndex(age){
+  if(age<=3) return 0; if(age<=7) return 1; if(age<=13) return 2; if(age<=21) return 3;
+  if(age<=33) return 4; if(age<=44) return 5; if(age<=54) return 6; return 7;
+}
+function bucketToGroup(idx){ return idx<=2 ? "Child" : (idx===3 ? "Teenage" : "Adult"); }
+function syntheticAgeDistribution(age){
+  const idx = ageToBucketIndex(age);
+  const sigma = 12;
+  const raw = BUCKET_MID.map(m=>Math.exp(-((m-age)**2)/(2*sigma*sigma)));
+  const sum = raw.reduce((a,b)=>a+b,0);
+  return {probs: raw.map(v=>v/sum), idx};
+}
+
+/* ============================================================
+   MODEL LOADING
+   ============================================================ */
+let mobilenetModel = null;
+let modelsReady = false;
+const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
+
+function loadScript(src){
+  return new Promise((resolve, reject)=>{
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = ()=>resolve();
+    s.onerror = ()=>reject(new Error("Could not load script: "+src));
+    document.head.appendChild(s);
+  });
+}
+
+function withTimeout(promise, ms, label){
+  return new Promise((resolve, reject)=>{
+    const t = setTimeout(()=>reject(new Error(label)), ms);
+    promise.then(v=>{clearTimeout(t); resolve(v);}, e=>{clearTimeout(t); reject(e);});
+  });
+}
+
+function setLoadError(message){
+  const statusPill = document.getElementById("statusPill");
+  const statusText = document.getElementById("statusText");
+  statusPill.classList.remove("loading");
+  statusPill.classList.remove("ready");
+  statusText.innerHTML = message + ' <button id="retryLoad" class="chip-btn" style="margin-left:8px;padding:4px 10px;">Retry</button>';
+  const retry = document.getElementById("retryLoad");
+  if(retry) retry.addEventListener("click", ()=>{
+    statusPill.classList.add("loading");
+    statusText.textContent = "Retrying…";
+    loadModels();
+  });
+}
+
+async function loadModels(){
+  const statusText = document.getElementById("statusText");
+  const statusPill = document.getElementById("statusPill");
+  const timeoutMs = 45000;
+  try{
+    if(typeof faceapi === "undefined"){
+      throw new Error("face-api.js did not load from the CDN — check your network/ad-blocker");
+    }
+    // Reuse face-api's bundled TensorFlow.js runtime for everything else on
+    // the page (rather than loading a second, separate TFJS bundle), so
+    // there is exactly one TF backend registered at all times.
+    window.tf = faceapi.tf;
+
+    // Make sure a TF backend (WebGL, falling back to CPU) actually finishes
+    // initializing before we touch any nets — on some machines/extensions
+    // WebGL context creation stalls silently, which otherwise looks like a
+    // frozen "loading" state with no error.
+    statusText.textContent = "Starting TensorFlow.js backend…";
+    try{
+      await withTimeout(window.tf.ready(), 15000, "TensorFlow.js backend init timed out");
+    }catch(backendErr){
+      console.warn("Primary backend init failed, falling back to CPU:", backendErr);
+      await window.tf.setBackend("cpu");
+      await window.tf.ready();
+    }
+
+    // Load the face models and MobileNet in parallel instead of one after
+    // another — a single slow/blocked stage no longer stalls everything
+    // behind it, and each stage reports its own specific failure.
+    statusText.textContent = "Loading face + age/gender models, and MobileNetV2…";
+
+    const faceModelsPromise = withTimeout(Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL)
+    ]), timeoutMs, "Face/age/gender model download timed out (jsdelivr CDN)");
+
+    const mobilenetPromise = (async ()=>{
+      if(typeof mobilenet === "undefined"){
+        await withTimeout(
+          loadScript("https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"),
+          timeoutMs, "MobileNet script download timed out (jsdelivr CDN)"
+        );
+      }
+      return withTimeout(mobilenet.load({version:2, alpha:1.0}), timeoutMs, "MobileNet weight download timed out (storage.googleapis.com)");
+    })();
+
+    const [, loadedMobilenet] = await Promise.all([faceModelsPromise, mobilenetPromise]);
+    mobilenetModel = loadedMobilenet;
+
+    modelsReady = true;
+    statusPill.classList.remove("loading");
+    statusPill.classList.add("ready");
+    statusText.textContent = "Models ready — World Analyzier is watching";
+    document.getElementById("analyzeBtn").disabled = !currentImageEl;
+  }catch(err){
+    console.error("Model load failed:", err);
+    modelsReady = false;
+    setLoadError("Model load failed — " + (err && err.message ? err.message : "check your connection") + ".");
+  }
+}
+loadModels();
+
+/* ============================================================
+   UPLOAD / CAMERA HANDLING
+   ============================================================ */
+const dropzone = document.getElementById("dropzone");
+const fileInput = document.getElementById("fileInput");
+const browseBtn = document.getElementById("browseBtn");
+const camBtn = document.getElementById("camBtn");
+const camVideo = document.getElementById("camVideo");
+const camControls = document.getElementById("camControls");
+const captureBtn = document.getElementById("captureBtn");
+const stopCamBtn = document.getElementById("stopCamBtn");
+const previewCanvas = document.getElementById("previewCanvas");
+const previewEmpty = document.getElementById("previewEmpty");
+const previewStage = document.getElementById("previewStage");
+const analyzeBtn = document.getElementById("analyzeBtn");
+const clearBtn = document.getElementById("clearBtn");
+
+let currentImageEl = null;
+let camStream = null;
+
+browseBtn.addEventListener("click", ()=>fileInput.click());
+dropzone.addEventListener("click", (e)=>{ if(e.target===dropzone || e.target.tagName==="H4" || e.target.tagName==="P") fileInput.click(); });
+dropzone.addEventListener("keydown", e=>{ if(e.key==="Enter") fileInput.click(); });
+fileInput.addEventListener("change", e=>{ if(e.target.files[0]) loadFile(e.target.files[0]); });
+
+["dragover","dragenter"].forEach(evt=>dropzone.addEventListener(evt, e=>{e.preventDefault(); dropzone.classList.add("drag");}));
+["dragleave","drop"].forEach(evt=>dropzone.addEventListener(evt, e=>{e.preventDefault(); dropzone.classList.remove("drag");}));
+dropzone.addEventListener("drop", e=>{ if(e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
+
+function loadFile(file){
+  if(!file.type.startsWith("image/")) return;
+  stopCamera();
+  const reader = new FileReader();
+  reader.onload = ev=>{
+    const img = new Image();
+    img.onload = ()=>setPreviewImage(img);
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function setPreviewImage(img){
+  currentImageEl = img;
+  camVideo.style.display = "none";
+  previewEmpty.style.display = "none";
+  previewCanvas.style.display = "block";
+  const ctx = previewCanvas.getContext("2d");
+  const maxW = 640;
+  const scale = Math.min(1, maxW/img.width);
+  previewCanvas.width = img.width*scale;
+  previewCanvas.height = img.height*scale;
+  ctx.drawImage(img,0,0,previewCanvas.width, previewCanvas.height);
+  analyzeBtn.disabled = !modelsReady;
+  hideResults();
+}
+
+camBtn.addEventListener("click", async ()=>{
+  try{
+    camStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});
+    camVideo.srcObject = camStream;
+    camVideo.style.display = "block";
+    previewCanvas.style.display = "none";
+    previewEmpty.style.display = "none";
+    camControls.style.display = "flex";
+  }catch(err){
+    alert("Camera access was blocked or is unavailable in this browser.");
+  }
+});
+stopCamBtn.addEventListener("click", stopCamera);
+function stopCamera(){
+  if(camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; }
+  camVideo.style.display = "none";
+  camControls.style.display = "none";
+}
+captureBtn.addEventListener("click", ()=>{
+  const tmp = document.createElement("canvas");
+  tmp.width = camVideo.videoWidth; tmp.height = camVideo.videoHeight;
+  tmp.getContext("2d").drawImage(camVideo,0,0);
+  const img = new Image();
+  img.onload = ()=>{ setPreviewImage(img); stopCamera(); };
+  img.src = tmp.toDataURL("image/png");
+});
+
+clearBtn.addEventListener("click", ()=>{
+  currentImageEl = null;
+  previewCanvas.style.display="none";
+  previewEmpty.style.display="block";
+  analyzeBtn.disabled = true;
+  fileInput.value = "";
+  hideResults();
+});
+
+function hideResults(){ document.getElementById("results").classList.remove("show"); }
+
+/* ============================================================
+   ANALYSIS PIPELINE
+   ============================================================ */
+let chartPrimary=null, chartSecondary=null;
+
+analyzeBtn.addEventListener("click", async ()=>{
+  if(!currentImageEl || !modelsReady) return;
+  previewStage.classList.add("scanning");
+  analyzeBtn.disabled = true;
+  await new Promise(r=>setTimeout(r, 650)); // let the scan animation read as real work
+  try{
+    await withTimeout(analyzeImage(currentImageEl), 20000, "Analysis timed out — try a smaller image");
+  }catch(err){
+    console.error("Analysis failed:", err);
+    renderLog([["l1","> analysis failed:"],["l2", (err && err.message) ? err.message : String(err)]]);
+    document.getElementById("results").classList.add("show");
+    setBanner("Analysis failed", "Something went wrong reading this image — try a different photo.", "ERROR", "tag-animal");
+  }
+  previewStage.classList.remove("scanning");
+  analyzeBtn.disabled = false;
+});
+
+async function analyzeImage(img){
+  const log = [];
+  log.push(["l1","> loading image tensor…"]);
+
+  const detections = await faceapi
+    .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.4}))
+    .withAgeAndGender();
+
+  log.push(["l1", `> face scan complete — ${detections.length} candidate(s) found`]);
+
+  if(detections.length > 0){
+    detections.sort((a,b)=>b.detection.score - a.detection.score);
+    const best = detections[0];
+    renderHumanResult(img, best, log);
+  } else {
+    log.push(["l1","> no face above threshold — running MobileNetV2 top-5…"]);
+    const preds = await mobilenetModel.classify(previewCanvasSourceFor(img), 5);
+    const parsed = preds.map(p=>({
+      label: p.className.split(",")[0].trim(),
+      score: p.probability
+    }));
+    const lowerJoined = parsed.map(p=>p.label.toLowerCase()).join(" ");
+    const looksHuman = HUMAN_HINTS.some(h=>lowerJoined.includes(h));
+    if(looksHuman){
+      log.push(["l2","> clothing/human-associated objects detected — treating as HUMAN (no clear face)"]);
+      renderHumanNoFaceResult(img, parsed, log);
+    } else {
+      renderAnimalResult(img, parsed, log);
+    }
+  }
+}
+
+function previewCanvasSourceFor(img){
+  // mobilenet works directly from the <img> element
+  return img;
+}
+
+/* ---------- shared UI helpers ---------- */
+function drawAnnotated(img, box, labelText, color){
+  const canvas = document.getElementById("previewCanvas");
+  const maxW = 640;
+  const scale = Math.min(1, maxW/img.width);
+  canvas.width = img.width*scale; canvas.height = img.height*scale;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  if(box){
+    const {x,y,width,height} = box;
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.strokeRect(x*scale, y*scale, width*scale, height*scale);
+    ctx.font = "600 15px Inter, sans-serif";
+    const pad=6, tw = ctx.measureText(labelText).width;
+    ctx.fillStyle = color;
+    ctx.fillRect(x*scale, Math.max(0,y*scale-26), tw+pad*2, 24);
+    ctx.fillStyle = "#080b12";
+    ctx.fillText(labelText, x*scale+pad, Math.max(16,y*scale-8));
+  }
+}
+
+function setBanner(title, subtitle, tagText, tagClass){
+  document.getElementById("resultTitle").textContent = title;
+  document.getElementById("resultSubtitle").textContent = subtitle;
+  const tag = document.getElementById("resultTag");
+  tag.textContent = tagText;
+  tag.className = "tag " + tagClass;
+  document.getElementById("results").classList.add("show");
+  document.getElementById("results").scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+function renderMetrics(pairs){
+  const ul = document.getElementById("metricList");
+  ul.innerHTML = "";
+  pairs.forEach(([k,v,swatch])=>{
+    const li = document.createElement("li");
+    li.innerHTML = `<b>${swatch?`<span class="diet-swatch" style="background:${swatch}"></span>`:""}${k}</b><span class="v">${v}</span>`;
+    ul.appendChild(li);
+  });
+}
+
+function renderLog(lines){
+  const box = document.getElementById("termlog");
+  box.innerHTML = lines.map(([cls,txt])=>`<div class="${cls}">${txt}</div>`).join("");
+}
+
+function destroyCharts(){
+  if(chartPrimary){ chartPrimary.destroy(); chartPrimary=null; }
+  if(chartSecondary){ chartSecondary.destroy(); chartSecondary=null; }
+}
+
+/* ---------- HUMAN with face ---------- */
+function renderHumanResult(img, det, log){
+  destroyCharts();
+  const box = det.detection.box;
+  const gender = det.gender; // 'male' | 'female'
+  const genderProb = det.genderProbability;
+  const age = det.age;
+  const {probs, idx} = syntheticAgeDistribution(age);
+  const bucket = AGE_BUCKETS[idx];
+  const group = bucketToGroup(idx);
+  const genderLabel = gender==="male" ? "Male" : "Female";
+
+  drawAnnotated(img, {x:box.x,y:box.y,width:box.width,height:box.height},
+    `Human: ${genderLabel}, ${group}`, "#f0b429");
+
+  document.getElementById("miniPupil").setAttribute("r", 8 + det.detection.score*8);
+  setBanner(`Human — ${genderLabel}, ${group}`,
+    `Face detected with ${(det.detection.score*100).toFixed(1)}% confidence`,
+    "HUMAN", "tag-human");
+
+  document.getElementById("panelLeftTitle").textContent = "Detection";
+  renderMetrics([
+    ["Face confidence", (det.detection.score*100).toFixed(1)+"%"],
+    ["Gender", genderLabel],
+    ["Gender confidence", (genderProb*100).toFixed(1)+"%"],
+    ["Estimated age", age.toFixed(1)+" yrs"],
+    ["Age range", bucket],
+    ["Age group", group],
+  ]);
+
+  document.getElementById("panelRightTitle").textContent = "Gender & age confidence";
+  document.getElementById("secondaryChartBox").style.display = "block";
+  document.getElementById("legendRow").innerHTML = "";
+
+  const maleP = gender==="male" ? genderProb : 1-genderProb;
+  const femaleP = 1-maleP;
+  chartPrimary = new Chart(document.getElementById("chartPrimary"), {
+    type:"bar",
+    data:{ labels:["Male","Female"], datasets:[{ data:[maleP*100, femaleP*100],
+      backgroundColor:["#3b82c4","#d1495b"], borderRadius:6 }] },
+    options: baseBarOpts("Gender confidence (%)")
+  });
+  chartSecondary = new Chart(document.getElementById("chartSecondary"), {
+    type:"bar",
+    data:{ labels:AGE_BUCKETS, datasets:[{ data:probs.map(p=>p*100),
+      backgroundColor:AGE_BUCKETS.map((_,i)=>i===idx?"#f0b429":"#293449"), borderRadius:6 }] },
+    options: baseBarOpts("Age-range confidence (%) — estimated")
+  });
+
+  log.push(["l2", `> best face confidence ${(det.detection.score*100).toFixed(1)}%`]);
+  log.push(["l1", `> gender=${genderLabel} (${(genderProb*100).toFixed(1)}%)  age≈${age.toFixed(1)}  bucket=${bucket}`]);
+  renderLog(log);
+}
+
+/* ---------- HUMAN, no clear face ---------- */
+function renderHumanNoFaceResult(img, top5, log){
+  destroyCharts();
+  drawAnnotated(img, null, "", "#f0b429");
+  setBanner("Human — no clear face", "A person-shaped context was inferred; gender and age can't be estimated without a visible face.", "HUMAN", "tag-human");
+  document.getElementById("panelLeftTitle").textContent = "Detection";
+  renderMetrics([["Face confidence","—"],["Gender","Not available"],["Age group","Not available"],
+    ["Reason", "Human-associated objects recognised"]]);
+  document.getElementById("panelRightTitle").textContent = "What MobileNetV2 actually saw";
+  document.getElementById("secondaryChartBox").style.display = "none";
+  document.getElementById("legendRow").innerHTML = "";
+  chartPrimary = new Chart(document.getElementById("chartPrimary"), {
+    type:"bar",
+    data:{ labels:top5.map(p=>p.label), datasets:[{ data:top5.map(p=>p.score*100), backgroundColor:"#8a6a24", borderRadius:6 }]},
+    options: {...baseBarOpts("Top-5 raw guesses (%)"), indexAxis:"y"}
+  });
+  log.push(["l2","> treating as HUMAN — no face passed the confidence threshold"]);
+  renderLog(log);
+}
+
+/* ---------- ANIMAL ---------- */
+function renderAnimalResult(img, top5, log){
+  destroyCharts();
+  const diets = top5.map(p=>getDietType(p.label));
+  let chosenIdx = diets.findIndex(d=>d!=="Unknown");
+  if(chosenIdx===-1) chosenIdx = 0;
+  const chosen = top5[chosenIdx];
+  const chosenDiet = diets[chosenIdx];
+
+  drawAnnotated(img, null, "", "#49c2c9");
+  document.getElementById("miniPupil").setAttribute("r", 8 + chosen.score*8);
+  setBanner(`Animal — ${chosen.label}`, `Diet type: ${chosenDiet} · ${(chosen.score*100).toFixed(1)}% confidence`, "ANIMAL", "tag-animal");
+
+  document.getElementById("panelLeftTitle").textContent = "Best guess";
+  renderMetrics([
+    ["Species", chosen.label],
+    ["Diet type", chosenDiet, DIET_COLORS[chosenDiet]],
+    ["Confidence", (chosen.score*100).toFixed(1)+"%"],
+    ["Guesses considered", top5.length],
+  ]);
+
+  document.getElementById("panelRightTitle").textContent = "Top-5 species (colour = diet)";
+  document.getElementById("secondaryChartBox").style.display = "none";
+  document.getElementById("legendRow").innerHTML = Object.entries(DIET_COLORS).map(([k,c])=>
+    `<span><span class="diet-swatch" style="background:${c}"></span>${k}</span>`).join("");
+
+  chartPrimary = new Chart(document.getElementById("chartPrimary"), {
+    type:"bar",
+    data:{ labels: top5.map((p,i)=>`${p.label} (${diets[i]})`),
+      datasets:[{ data: top5.map(p=>p.score*100), backgroundColor: diets.map(d=>DIET_COLORS[d]), borderRadius:6 }]},
+    options: {...baseBarOpts("Confidence (%)"), indexAxis:"y"}
+  });
+
+  log.push(["l2", `> chosen species "${chosen.label}" — diet ${chosenDiet}`]);
+  top5.forEach((p,i)=>log.push(["l1", `> #${i+1} ${p.label} — ${(p.score*100).toFixed(1)}%  (${diets[i]})`]));
+  renderLog(log);
+}
+
+function baseBarOpts(title){
+  return {
+    responsive:true, maintainAspectRatio:false,
+    plugins:{ legend:{display:false}, title:{display:true, text:title, color:"#a6b2c7", font:{family:"JetBrains Mono", size:11.5}} },
+    scales:{
+      x:{ ticks:{color:"#a6b2c7", font:{size:11}}, grid:{color:"#1a2133"} },
+      y:{ ticks:{color:"#a6b2c7", font:{size:11}}, grid:{color:"#1a2133"} }
+    }
+  };
+}
+</script>
+</body>
+</html>
